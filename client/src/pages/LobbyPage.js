@@ -172,23 +172,10 @@ function PruebaParams({ config, updateConfig, resetUsed }) {
   );
 }
 
-function SoloPasswordSetter({ isSet, setSoloPassword }) {
-  const [pw, setPw] = useState('');
-  return (
-    <div className="bg-white rounded-3xl p-5 shadow-md border-2 border-purple-100">
-      <h3 className="font-display font-bold text-purple-600 mb-1">🙋 Contraseña para jugar solo</h3>
-      <p className="text-gray-500 text-sm mb-3">{isSet ? '✅ Configurada. Dásela a quien quieras que pueda jugar solo. Puedes cambiarla aquí.' : 'Aún sin configurar. Ponla y compártela con quien quieras.'}</p>
-      <div className="flex gap-2">
-        <input type="text" value={pw} onChange={e => setPw(e.target.value)} placeholder="Nueva contraseña..." className="input-game flex-1" />
-        <button onClick={() => { if (pw.trim().length >= 3) { setSoloPassword(pw.trim()); setPw(''); } }} className="btn-purple px-5">Guardar</button>
-      </div>
-    </div>
-  );
-}
-
 export default function LobbyPage() {
-  const { user, logout } = useAuth();
-  const { gameState, activate, deactivate, updateConfig, startMatch, setProfile, resetUsed, setSoloPassword } = useGame();
+  const { user, logout: endSession } = useAuth();
+  const { gameState, activate, deactivate, updateConfig, startMatch, setProfile, resetUsed, leave } = useGame();
+  const logout = () => { leave(); endSession(); };
   const [showConfig, setShowConfig] = useState(false);
   const configRef = useRef(null);
   const toggleConfig = () => setShowConfig(v => {
@@ -221,7 +208,10 @@ export default function LobbyPage() {
           <PlayersCard players={players} isAdmin={isAdmin} setProfile={setProfile} />
         </div>
         <div className="fixed bottom-0 left-0 right-0 p-6 bg-gradient-to-t from-white to-transparent">
-          <p className="text-purple-300 text-center font-display text-lg animate-float">⏳ Esperando al admin...</p>
+          <p className="text-purple-400 text-center font-display text-lg animate-float">
+            {gameState?.match?.mode === 'multi' && gameState.match.state !== 'finished' ? '🎮 Hay una partida en marcha: entras en la próxima ronda'
+              : isActive ? '⏳ Esperando a que empiece...' : '🚪 La puerta está cerrada. Entrarás en cuanto se abra'}
+          </p>
         </div>
       </div>
     );
@@ -273,11 +263,10 @@ export default function LobbyPage() {
 
         <button ref={configRef} onClick={toggleConfig}
           className="w-full bg-white rounded-3xl p-4 shadow-md border-2 border-purple-100 text-left flex items-center justify-between">
-          <span className="font-display font-bold text-purple-600">⚙️ Ajustes de las pruebas y contraseña de solo</span>
+          <span className="font-display font-bold text-purple-600">⚙️ Ajustes de las pruebas</span>
           <span className="text-purple-300 text-xl">{showConfig ? '△' : '▽'}</span>
         </button>
         {showConfig && <PruebaParams config={config} updateConfig={updateConfig} resetUsed={resetUsed} />}
-        {showConfig && <SoloPasswordSetter isSet={gameState?.soloPasswordSet} setSoloPassword={setSoloPassword} />}
       </div>
 
       {/* Botones de arranque */}

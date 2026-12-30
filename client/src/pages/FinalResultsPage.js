@@ -6,12 +6,13 @@ import { sfx } from '../sound';
 
 export default function FinalResultsPage() {
   const { user } = useAuth();
-  const { finalResult, resetToLobby, resetMatch } = useGame();
+  const { finalResult, resetToLobby, resetMatch, gameState } = useGame();
   useEffect(() => { sfx.fanfare(); }, []);
   const standings = finalResult?.standings || [];
   const solo = finalResult?.solo;
   const record = finalResult?.record;
   const winner = standings[0];
+  const offline = (id) => gameState?.players?.find(p => String(p.id) === String(id))?.connected === false;
   const isWinner = winner && String(winner.id) === String(user?.id);
   const myPos = standings.findIndex(s => String(s.id) === String(user?.id)) + 1;
   const isAdmin = user?.role === 'admin';
@@ -38,7 +39,7 @@ export default function FinalResultsPage() {
           <div className="bg-white rounded-3xl p-5 shadow-md border-2 border-yellow-200">
             <div className="flex items-end justify-center gap-3 h-48 mb-2">
               {standings[1] && (
-                <div className="flex flex-col items-center animate-slide-up" style={{ animationDelay: '0.2s' }}>
+                <div className={`flex flex-col items-center animate-slide-up ${offline(standings[1].id) ? 'grayscale opacity-60' : ''}`} style={{ animationDelay: '0.2s' }}>
                   <div className="w-12 h-12 rounded-2xl bg-gray-200 flex items-center justify-center font-display text-lg font-bold text-gray-500">{standings[1].name[0]}</div>
                   <p className="text-gray-600 text-xs font-bold mt-1 truncate max-w-16">{standings[1].name}</p>
                   <p className="text-gray-400 text-xs">{standings[1].totalScore}</p>
@@ -46,7 +47,7 @@ export default function FinalResultsPage() {
                 </div>
               )}
               {standings[0] && (
-                <div className="flex flex-col items-center animate-slide-up" style={{ animationDelay: '0.1s' }}>
+                <div className={`flex flex-col items-center animate-slide-up ${offline(standings[0].id) ? 'grayscale opacity-60' : ''}`} style={{ animationDelay: '0.1s' }}>
                   <div className="w-16 h-16 rounded-2xl bg-yellow-200 flex items-center justify-center font-display text-2xl font-bold text-yellow-700 ring-2 ring-yellow-300">{standings[0].name[0]}</div>
                   <p className="text-gray-700 text-sm font-bold mt-1 truncate max-w-20">{standings[0].name}</p>
                   <p className="text-yellow-500 text-sm font-bold">{standings[0].totalScore}</p>
@@ -54,7 +55,7 @@ export default function FinalResultsPage() {
                 </div>
               )}
               {standings[2] && (
-                <div className="flex flex-col items-center animate-slide-up" style={{ animationDelay: '0.3s' }}>
+                <div className={`flex flex-col items-center animate-slide-up ${offline(standings[2].id) ? 'grayscale opacity-60' : ''}`} style={{ animationDelay: '0.3s' }}>
                   <div className="w-10 h-10 rounded-2xl bg-orange-100 flex items-center justify-center font-display text-base font-bold text-orange-500">{standings[2].name[0]}</div>
                   <p className="text-gray-600 text-xs font-bold mt-1 truncate max-w-16">{standings[2].name}</p>
                   <p className="text-orange-400 text-xs">{standings[2].totalScore}</p>
@@ -68,11 +69,11 @@ export default function FinalResultsPage() {
         <div className="bg-white rounded-3xl p-4 shadow-md border-2 border-purple-100">
           <h3 className="font-display text-purple-500 font-bold mb-3">🏆 {solo ? 'Tu resultado' : 'Ranking Final'}</h3>
           {standings.map((s, i) => (
-            <div key={s.id} className={`flex items-center gap-3 rounded-xl px-3 py-2.5 mb-1 border-2 ${
+            <div key={s.id} className={`flex items-center gap-3 rounded-xl px-3 py-2.5 mb-1 border-2 ${offline(s.id) ? 'opacity-50 grayscale' : ''} ${
               String(s.id) === String(user?.id) ? 'bg-yellow-50 border-yellow-300' : 'bg-gray-50 border-gray-100'
             }`}>
               <span className="font-display text-lg font-bold w-8 text-center">{i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i + 1}`}</span>
-              <span className="text-gray-800 font-bold flex-1">{s.name} {profileIcon(s.profile)}</span>
+              <span className="text-gray-800 font-bold flex-1">{offline(s.id) && '💤 '}{s.name} {profileIcon(s.profile)}</span>
               <span className="font-display text-purple-500 font-bold text-lg">{s.totalScore}</span>
             </div>
           ))}

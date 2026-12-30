@@ -41,6 +41,7 @@ module.exports = {
       `Genera ${N_ITEMS} incógnitas para un juego de adivinar en español, para toda la familia, con dificultad ${DIFF[diff] || DIFF.medium} Cada incógnita es UNA palabra concreta. Da 4 PISTAS ordenadas de la MÁS críptica y difícil (pista 1) a la MÁS obvia y fácil (pista 4). Las pistas NO pueden contener la palabra a adivinar ni derivados suyos.${avoid} Devuelve SOLO un array JSON: [{"answer":"Elefante","aliases":["elefantes"],"clues":["pista dificil","pista media","pista facil","pista muy facil"]}]`,
       1500
     );
+    if (!ctx.alive()) return;
     let items = extractJSON(text);
     if (!Array.isArray(items)) items = null;
     items = (items || []).filter(x => x && x.answer && Array.isArray(x.clues) && x.clues.length >= 4);
@@ -75,7 +76,7 @@ module.exports = {
         seconds: CLUE_SECONDS,
       },
     });
-    ctx.setTimer(() => this.timeUp(ctx), CLUE_SECONDS * 1000);
+    ctx.setTimer(() => this.timeUp(ctx), CLUE_SECONDS * 1000, { main: true });
   },
 
   timeUp(ctx) {

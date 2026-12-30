@@ -1,14 +1,19 @@
 const Database = require('better-sqlite3');
+const fs = require('fs');
 const path = require('path');
-const db = new Database(path.join(__dirname, 'basta.db'));
+
+// DB_PATH apunta al volumen de Railway (p. ej. /data/basta.db). Sin ella, el
+// archivo vive junto al código y se pierde en cada despliegue.
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'basta.db');
+if (!fs.existsSync(path.dirname(DB_PATH))) {
+  console.warn(`⚠️  No existe ${path.dirname(DB_PATH)}: ¿está montado el volumen? La creo, pero los datos se perderán al desplegar.`);
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+}
+const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
+console.log(`💾 Base de datos: ${DB_PATH}`);
 
 db.exec(`
-  CREATE TABLE IF NOT EXISTS admin (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT UNIQUE NOT NULL COLLATE NOCASE,
-    password_hash TEXT NOT NULL
-  );
   CREATE TABLE IF NOT EXISTS players (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT UNIQUE NOT NULL COLLATE NOCASE,
@@ -51,22 +56,6 @@ function pushUsed(prueba, items, cap = 80) {
     if (out.length >= cap) break;
   }
   setSetting('used_' + prueba, JSON.stringify(out));
-}
-
-// Create default admin if not exists
-const bcrypt = require('bcryptjs');
-const existing = db.prepare('SELECT id FROM admin WHERE username = ?').get('javier');
-if (!existing) {
-  const hash = bcrypt.hashSync('1234', 10);
-  db.prepare('INSERT INTO admin (username, password_hash) VALUES (?, ?)').run('javier', hash);
-  console.log('👑 Admin "javier" created');
-}
-
-// Contraseña de solo por defecto = "1234" (para que no se olvide y sobreviva a
-// los redespliegues de Railway, donde la BD se recrea). El admin puede cambiarla.
-if (!getSetting('solo_password_hash')) {
-  setSetting('solo_password_hash', bcrypt.hashSync('1234', 10));
-  console.log('🔑 Contraseña de solo por defecto: 1234');
 }
 
 function clearAllUsed() {

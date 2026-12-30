@@ -1,31 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useGame } from '../context/GameContext';
+import PauseOverlay from '../components/PauseOverlay';
+import { useTimeLeft } from '../useTimeLeft';
 
 const REASON = { tiempo: 'se quedó sin tiempo', repetido: 'repitió', 'no vale': 'no valía', letras: 'no encadenó' };
 
 export default function CadenaPage() {
   const { user } = useAuth();
-  const { stepData, submitStep, adminPaused, adminPauseToggle, skipRound } = useGame();
+  const { clock, stepData, submitStep, adminPaused, adminPauseToggle, skipRound } = useGame();
   const isAdmin = user?.role === 'admin';
   const [word, setWord] = useState('');
-  const [timeLeft, setTimeLeft] = useState(0);
   const inputRef = useRef(null);
   const step = stepData?.step;
+  const timeLeft = useTimeLeft(clock);
 
   const myTurn = step && String(step.currentPlayerId) === String(user?.id);
 
   useEffect(() => {
     if (!step) return;
-    setWord(''); setTimeLeft(step.seconds || 5);
+    setWord('');
     if (myTurn) setTimeout(() => inputRef.current?.focus(), 150);
   }, [step?.turn]); // eslint-disable-line
 
-  useEffect(() => {
-    if (!step || adminPaused || timeLeft <= 0) return;
-    const id = setInterval(() => setTimeLeft(t => (t <= 1 ? 0 : t - 1)), 1000);
-    return () => clearInterval(id);
-  }, [step?.turn, adminPaused, timeLeft > 0]); // eslint-disable-line
 
   const send = (e) => { e?.preventDefault(); if (!word.trim() || !myTurn) return; submitStep(word.trim()); setWord(''); };
 
@@ -33,13 +30,7 @@ export default function CadenaPage() {
 
   return (
     <div className="min-h-dvh flex flex-col bg-gradient-to-b from-red-50 via-white to-orange-50">
-      {adminPaused && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex flex-col items-center justify-center">
-          <p className="font-display text-6xl font-bold text-white animate-pop">⏸️</p>
-          <p className="font-display text-3xl font-bold text-white mt-2">Pausa</p>
-          {isAdmin && <button onClick={adminPauseToggle} className="mt-6 btn-green text-xl px-8 py-3">▶️ Reanudar</button>}
-        </div>
-      )}
+      <PauseOverlay />
 
       <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm border-b-2 border-red-200 px-4 py-3">
         <div className="flex items-center justify-between max-w-lg mx-auto">

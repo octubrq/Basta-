@@ -1,4 +1,5 @@
 const MODEL = process.env.CLAUDE_MODEL || 'claude-haiku-4-5-20251001';
+const AI_TIMEOUT_MS = 20000; // sin límite, una llamada colgada deja a todos esperando
 function getApiKey() { return process.env.ANTHROPIC_API_KEY || ''; }
 
 async function validateRound(allAnswers, categories, letter) {
@@ -27,7 +28,7 @@ async function validateRound(allAnswers, categories, letter) {
 
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
+      method: 'POST', signal: AbortSignal.timeout(AI_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({
         model: MODEL, max_tokens: 2000,
@@ -139,7 +140,7 @@ async function generateScrambledWords(count, difficulty = 'medium', avoidRepeats
 
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
+      method: 'POST', signal: AbortSignal.timeout(AI_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({
         model: MODEL, max_tokens: 1000,
@@ -169,7 +170,7 @@ async function callClaude(prompt, maxTokens = 1200) {
   if (!API_KEY) return null;
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
+      method: 'POST', signal: AbortSignal.timeout(AI_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json', 'x-api-key': API_KEY, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({ model: MODEL, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] }),
     });

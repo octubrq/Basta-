@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useGame } from '../context/GameContext';
+import PauseOverlay from '../components/PauseOverlay';
+import { useTimeLeft } from '../useTimeLeft';
 
 // Borrador de respuestas en localStorage: si el móvil se bloquea o se recarga,
 // al volver se recupera lo escrito a medias. Firmado por ronda para no arrastrar
@@ -19,12 +21,15 @@ function saveDraft(rd, answers) {
 
 export default function GamePage() {
   const { user } = useAuth();
-  const { roundData, phase, bastaInfo, graceLeft, fixedLeft, scoreboard, forceSubmit, pressBasta, submitAnswers,
+  const { roundData, phase, bastaInfo, clock, scoreboard, forceSubmit, pressBasta, submitAnswers, saveDraft: sendDraft,
     adminPaused, adminPauseToggle, skipRound } = useGame();
   const isAdmin = user?.role === 'admin';
   const [answers, setAnswers] = useState({});
   const [submitted, setSubmitted] = useState(false);
   const [showBoard, setShowBoard] = useState(false);
+  const timeLeft = useTimeLeft(clock);
+  const graceLeft = phase === 'grace' ? timeLeft : 0;
+  const fixedLeft = phase === 'playing' ? timeLeft : 0;
   const inputRefs = useRef({});
   const answersRef = useRef({});
   const initedSigRef = useRef(null);
@@ -39,9 +44,9 @@ export default function GamePage() {
     const sig = draftSig(roundData);
     if (initedSigRef.current === sig) return;
     initedSigRef.current = sig;
-    const saved = loadDraft(roundData);
+    const saved = loadDraft(roundData) || roundData.myAnswers;
     const e = {}; roundData.categories.forEach(c => { e[c] = saved?.[c] || ''; });
-    setAnswers(e); answersRef.current = e; setSubmitted(false);
+    setAnswers(e); answersRef.current = e; setSubmitted(!!roundData.submitted);
     if (phase === 'playing') setTimeout(() => inputRefs.current[roundData.categories[0]]?.focus(), 800);
   }, [phase, roundData]);
 
@@ -50,9 +55,19 @@ export default function GamePage() {
     if (!roundData || submitted) return;
     if (initedSigRef.current !== draftSig(roundData)) return;
     saveDraft(roundData, answers);
-  }, [answers, roundData, submitted]);
+    // Copia en el servidor: si el móvil se bloquea antes del final, cuenta lo escrito.
+    const id = setTimeout(() => sendDraft(answers), 400);
+    return () => clearTimeout(id);
+  }, [answers, roundData, submitted, sendDraft]);
+  // iOS avisa justo antes de congelar la página: última oportunidad de guardar.
+  useEffect(() => {
+    if (submitted) return;
+    const onHide = () => { if (document.visibilityState === 'hidden') sendDraft(answersRef.current); };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, [submitted, sendDraft]);
   useEffect(() => { if (forceSubmit && !submitted) { submitAnswers(answersRef.current); setSubmitted(true); } }, [forceSubmit, submitted, submitAnswers]);
-  useEffect(() => { if (['collecting','grace','validating'].includes(phase) && !submitted) { submitAnswers(answersRef.current); setSubmitted(true); } }, [phase, submitted, submitAnswers]);
+  useEffect(() => { if (['collecting','validating'].includes(phase) && !submitted) { submitAnswers(answersRef.current); setSubmitted(true); } }, [phase, submitted, submitAnswers]);
 
   const handleKeyDown = (e, cat) => { if (e.key === 'Enter') { e.preventDefault(); const i = roundData.categories.indexOf(cat); if (i < roundData.categories.length - 1) inputRefs.current[roundData.categories[i+1]]?.focus(); } };
   const filled = roundData?.categories.filter(c => (answers[c]||'').trim()).length || 0;
@@ -69,13 +84,7 @@ export default function GamePage() {
 
   return (
     <div className="min-h-dvh flex flex-col bg-gradient-to-b from-pink-50 via-white to-purple-50">
-      {adminPaused && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex flex-col items-center justify-center">
-          <p className="font-display text-6xl font-bold text-white animate-pop">⏸️</p>
-          <p className="font-display text-3xl font-bold text-white mt-2">Pausa</p>
-          {isAdmin && <button onClick={adminPauseToggle} className="mt-6 btn-green text-xl px-8 py-3">▶️ Reanudar</button>}
-        </div>
-      )}
+      <PauseOverlay />
       {/* Top */}
       <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm border-b-2 border-purple-100 px-4 py-3">
         <div className="flex items-center justify-between max-w-lg mx-auto">
@@ -109,7 +118,7 @@ export default function GamePage() {
           <div className="bg-white rounded-2xl p-3 shadow-md border-2 border-purple-100">
             <div className="flex justify-between mb-2"><span className="text-purple-400 text-xs font-bold">🏆 RANKING</span><button onClick={() => setShowBoard(false)} className="text-purple-300 text-xs">✕</button></div>
             {scoreboard.map((s, i) => (
-              <div key={s.id} className={`flex items-center gap-2 py-1 ${String(s.id) === String(user?.id) ? 'text-purple-600 font-bold' : 'text-gray-500'}`}>
+              <div key={s.id} className={`flex items-center gap-2 py-1 ${s.connected === false ? 'opacity-40' : ''} ${String(s.id) === String(user?.id) ? 'text-purple-600 font-bold' : 'text-gray-500'}`}>
                 <span className="w-5 text-xs">{i===0?'🥇':i===1?'🥈':i===2?'🥉':`${i+1}`}</span>
                 <span className="flex-1 text-sm truncate">{s.name}</span>
                 <span className="font-display text-sm font-bold">{s.totalScore}</span>

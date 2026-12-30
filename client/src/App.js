@@ -28,7 +28,7 @@ function ExitButton() {
 
   // ONLY admin sees the exit button
   if (user?.role !== 'admin') return null;
-  if (!['waiting','instructions','playing','grace','collecting','validating','result','finished'].includes(phase)) return null;
+  if (!['instructions','playing','grace','collecting','validating','result','finished'].includes(phase)) return null;
 
   return (
     <button onClick={() => {
@@ -56,19 +56,15 @@ function MuteButton() {
 
 function AppRouter() {
   const { user, token, loading } = useAuth();
-  const { connect, connected, socket } = useSocket();
-  const { phase, currentPrueba } = useGame();
+  const { connect, disconnect, connected } = useSocket();
+  const { phase, currentPrueba, gameState } = useGame();
 
   // Mantener la pantalla encendida durante la partida (fallo silencioso en iOS).
   useWakeLock(['instructions', 'playing', 'grace', 'collecting', 'validating'].includes(phase));
 
-  useEffect(() => { if (token && !connected) connect(token); }, [token, connected, connect]);
-  useEffect(() => {
-    if (!socket) return;
-    const h = (m) => toast.error(m);
-    socket.on('error:message', h);
-    return () => socket.off('error:message', h);
-  }, [socket]);
+  // Una conexión por sesión; al salir se cierra, para que entrar con otro nombre
+  // no siga usando la del anterior. Las reconexiones las lleva SocketContext.
+  useEffect(() => { if (token) connect(token); else disconnect(); }, [token, connect, disconnect]);
 
   if (loading) return (
     <div className="min-h-dvh flex items-center justify-center" style={{ background: 'linear-gradient(135deg, #667eea, #764ba2)' }}>
@@ -78,7 +74,7 @@ function AppRouter() {
 
   if (!user) return <LoginPage />;
 
-  if (!connected && token) return (
+  if (!connected && !gameState) return (
     <div className="min-h-dvh flex items-center justify-center" style={{ background: 'linear-gradient(135deg, #667eea, #764ba2)' }}>
       <div className="text-center">
         <h1 className="font-display text-4xl text-white font-bold animate-pulse">¡Basta!</h1>
@@ -97,11 +93,19 @@ function AppRouter() {
     }
     case 'result': page = <RoundResultsPage />; break;
     case 'finished': page = <FinalResultsPage />; break;
-    case 'waiting': page = <LobbyPage />; break;
     default: page = <LobbyPage />;
   }
 
-  return <><ExitButton /><MuteButton />{page}</>;
+  return (
+    <>
+      <ExitButton /><MuteButton />{page}
+      {!connected && (
+        <div className="fixed top-0 inset-x-0 z-[60] bg-orange-400 text-white text-center font-display font-bold text-sm py-1.5 animate-pulse">
+          📶 Reconectando…
+        </div>
+      )}
+    </>
+  );
 }
 
 export default function App() {

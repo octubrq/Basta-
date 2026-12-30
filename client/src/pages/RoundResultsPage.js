@@ -23,13 +23,14 @@ const PODIUM_BG = ['bg-yellow-50 border-yellow-200', 'bg-gray-100 border-gray-20
 
 export default function RoundResultsPage() {
   const { user } = useAuth();
-  const { roundResult, nextRound, resetMatch } = useGame();
+  const { roundResult, nextRound, resetMatch, canContinue, adminOnline, gameState } = useGame();
   const [showDetail, setShowDetail] = useState(false);
   useEffect(() => { sfx.pop(); }, []);
   if (!roundResult) return null;
   const { prueba, reveal, podium = [], standings = [], roundIndex, totalRounds, isLast, solo } = roundResult;
   const isAdmin = user?.role === 'admin';
-  const canAdvance = isAdmin || solo;
+  // En gris quien está desconectado AHORA, no cuando acabó la ronda
+  const offline = (id) => gameState?.players?.find(p => String(p.id) === String(id))?.connected === false;
   const nameOf = (id) => standings.find(s => String(s.id) === String(id))?.name
     || podium.find(p => String(p.id) === String(id))?.name || '?';
 
@@ -38,7 +39,7 @@ export default function RoundResultsPage() {
   const rankOf = [1, 0, 2];
 
   return (
-    <div className="min-h-dvh flex flex-col pb-28 bg-gradient-to-b from-yellow-50 via-white to-pink-50">
+    <div className="min-h-dvh flex flex-col pb-40 bg-gradient-to-b from-yellow-50 via-white to-pink-50">
       <div className="text-center pt-6 pb-2">
         <p className="text-purple-300 text-sm font-bold font-display">Ronda {roundIndex + 1} de {totalRounds}</p>
         <h1 className="font-display text-3xl font-bold text-purple-600">🏆 Podio de la ronda</h1>
@@ -49,11 +50,11 @@ export default function RoundResultsPage() {
         <div className="bg-white rounded-3xl p-5 shadow-md border-2 border-yellow-200">
           <div className="flex items-end justify-center gap-3" style={{ minHeight: 170 }}>
             {order.map((pp, idx) => pp ? (
-              <div key={pp.id} className="flex flex-col items-center animate-slide-up" style={{ animationDelay: `${idx * 0.15}s` }}>
+              <div key={pp.id} className={`flex flex-col items-center animate-slide-up ${offline(pp.id) ? 'grayscale' : ''}`} style={{ animationDelay: `${idx * 0.15}s` }}>
                 <div className={`rounded-2xl flex items-center justify-center font-display font-bold shadow-sm ${rankOf[idx] === 0 ? 'w-16 h-16 text-2xl bg-yellow-200 text-yellow-700 ring-2 ring-yellow-300' : 'w-12 h-12 text-lg bg-gray-200 text-gray-500'}`}>
                   {pp.name[0].toUpperCase()}
                 </div>
-                <p className="text-gray-700 text-xs font-bold mt-1 truncate max-w-20">{pp.name}</p>
+                <p className="text-gray-700 text-xs font-bold mt-1 truncate max-w-20">{offline(pp.id) && '💤 '}{pp.name}</p>
                 <p className="text-purple-500 text-sm font-bold">+{pp.roundScore}</p>
                 <div className={`w-20 rounded-t-2xl mt-1 flex items-end justify-center border-2 ${PODIUM_BG[rankOf[idx]]}`} style={{ height: PODIUM_H[rankOf[idx]] }}>
                   <span className="text-3xl mb-2">{MEDAL[rankOf[idx]]}</span>
@@ -93,11 +94,11 @@ export default function RoundResultsPage() {
         <div className="bg-white rounded-3xl p-4 shadow-md border-2 border-purple-100">
           <h3 className="font-display text-purple-500 font-bold mb-3">📊 Clasificación general</h3>
           {standings.map((s, i) => (
-            <div key={s.id} className={`flex items-center gap-2 rounded-xl px-3 py-2 mb-1 border-2 ${
+            <div key={s.id} className={`flex items-center gap-2 rounded-xl px-3 py-2 mb-1 border-2 ${offline(s.id) ? 'opacity-50 grayscale' : ''} ${
               String(s.id) === String(user?.id) ? 'bg-yellow-50 border-yellow-300' : 'bg-gray-50 border-gray-100'
             }`}>
               <span className="font-display text-lg font-bold w-7 text-center">{i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}`}</span>
-              <span className="text-gray-800 font-bold flex-1 truncate">{s.name} {profileIcon(s.profile)}</span>
+              <span className="text-gray-800 font-bold flex-1 truncate">{offline(s.id) && '💤 '}{s.name} {profileIcon(s.profile)}</span>
               <Arrow delta={s.delta} />
               <span className="font-display text-purple-500 font-bold w-10 text-right">{s.totalScore}</span>
             </div>
@@ -151,7 +152,8 @@ export default function RoundResultsPage() {
 
       <div className="fixed bottom-0 left-0 right-0 p-4 bg-gradient-to-t from-white via-white/95 to-transparent">
         <div className="max-w-lg mx-auto space-y-2">
-          {canAdvance ? (
+          {!adminOnline && !solo && <p className="bg-white border-2 border-purple-200 rounded-xl px-3 py-1.5 text-purple-500 text-center text-sm font-bold">💤 Admin desconectado: puede seguir cualquiera</p>}
+          {canContinue ? (
             <button onClick={nextRound} className="btn-pink w-full text-xl py-4">
               {isLast ? '🏆 Ver resultado final' : `➡️ Ronda ${roundIndex + 2}`}
             </button>

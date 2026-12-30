@@ -3,17 +3,16 @@ import { useAuth } from '../context/AuthContext';
 const API = process.env.REACT_APP_API_URL || (window.location.origin + '/api');
 
 export default function LoginPage() {
-  const { adminLogin, adminRegister, playerJoin, playerSolo } = useAuth();
+  const { adminLogin, playerJoin, playerSolo } = useAuth();
   const [mode, setMode] = useState('player'); // player | solo | admin
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [gameActive, setGameActive] = useState(false);
-  const [soloEnabled, setSoloEnabled] = useState(false);
 
   const refreshStatus = () => fetch(`${API}/status`).then(r => r.json())
-    .then(d => { setGameActive(d.active); setSoloEnabled(d.soloEnabled); }).catch(() => {});
+    .then(d => setGameActive(d.active)).catch(() => {});
   useEffect(() => { refreshStatus(); }, []);
 
   const handleSubmit = async (e) => {
@@ -23,15 +22,13 @@ export default function LoginPage() {
       else if (mode === 'solo') await playerSolo(name, password);
       else await playerJoin(name);
     } catch (err) {
-      if (mode === 'admin' && err.message.includes('incorrectas')) {
-        try { await adminRegister(name, password); } catch (e2) { setError(e2.message); }
-      } else setError(err.message);
+      setError(err.message);
     } finally { setLoading(false); }
   };
 
   const tabs = [
     { k: 'player', label: '🎮 Jugar', color: 'bg-blue-400' },
-    ...(soloEnabled ? [{ k: 'solo', label: '🙋 Solo', color: 'bg-yellow-400' }] : []),
+    { k: 'solo', label: '🙋 Solo', color: 'bg-yellow-400' },
     { k: 'admin', label: '👑 Admin', color: 'bg-purple-400' },
   ];
 
@@ -55,7 +52,7 @@ export default function LoginPage() {
             <div className="text-center py-6">
               <p className="text-6xl mb-3">😴</p>
               <p className="text-purple-400 font-bold">El juego no está activo</p>
-              {soloEnabled && <p className="text-gray-400 text-sm mt-1">¿Quieres jugar tú solo? Usa la pestaña 🙋</p>}
+              <p className="text-gray-400 text-sm mt-1">¿Quieres jugar tú solo? Usa la pestaña 🙋</p>
               <button onClick={refreshStatus} className="mt-4 btn-blue text-sm">🔄 Comprobar</button>
             </div>
           )}

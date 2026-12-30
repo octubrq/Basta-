@@ -1,30 +1,26 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useGame } from '../context/GameContext';
+import PauseOverlay from '../components/PauseOverlay';
+import { useTimeLeft } from '../useTimeLeft';
 
 export default function PistasPage() {
   const { user } = useAuth();
-  const { stepData, stepReveal, submitStep, scoreboard, adminPaused, adminPauseToggle, skipRound } = useGame();
+  const { clock, stepData, stepReveal, submitStep, scoreboard, adminPaused, adminPauseToggle, skipRound } = useGame();
   const isAdmin = user?.role === 'admin';
   const [guess, setGuess] = useState('');
-  const [timeLeft, setTimeLeft] = useState(0);
   const inputRef = useRef(null);
   const step = stepData?.step;
   const reveal = stepReveal?.reveal;
+  const timeLeft = useTimeLeft(clock);
 
-  // Reiniciar cuenta atrás cuando cambia la incógnita o sale una pista nueva
+  // Vaciar la casilla cuando cambia la incógnita o sale una pista nueva
   useEffect(() => {
     if (!step) return;
-    setTimeLeft(step.seconds || 15);
     setGuess('');
     setTimeout(() => inputRef.current?.focus(), 200);
   }, [step?.index, step?.clueNum]); // eslint-disable-line
 
-  useEffect(() => {
-    if (!step || reveal || adminPaused || timeLeft <= 0) return;
-    const id = setInterval(() => setTimeLeft(t => (t <= 1 ? 0 : t - 1)), 1000);
-    return () => clearInterval(id);
-  }, [step?.index, step?.clueNum, reveal, adminPaused, timeLeft > 0]); // eslint-disable-line
 
   const send = (e) => {
     e?.preventDefault();
@@ -38,13 +34,7 @@ export default function PistasPage() {
 
   return (
     <div className="min-h-dvh flex flex-col bg-gradient-to-b from-amber-50 via-white to-orange-50">
-      {adminPaused && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex flex-col items-center justify-center">
-          <p className="font-display text-6xl font-bold text-white animate-pop">⏸️</p>
-          <p className="font-display text-3xl font-bold text-white mt-2">Pausa</p>
-          {isAdmin && <button onClick={adminPauseToggle} className="mt-6 btn-green text-xl px-8 py-3">▶️ Reanudar</button>}
-        </div>
-      )}
+      <PauseOverlay />
 
       <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm border-b-2 border-amber-200 px-4 py-3">
         <div className="flex items-center justify-between max-w-lg mx-auto">
@@ -62,7 +52,7 @@ export default function PistasPage() {
       <div className="px-4 py-2 max-w-lg mx-auto w-full">
         <div className="flex gap-2 overflow-x-auto pb-1">
           {scoreboard.map((s, i) => (
-            <div key={s.id} className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-bold border-2 ${
+            <div key={s.id} className={`flex-shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-bold border-2 ${s.connected === false ? 'opacity-40 grayscale' : ''} ${
               String(s.id) === String(user?.id) ? 'bg-yellow-50 text-yellow-700 border-yellow-300' : 'bg-gray-50 text-gray-500 border-gray-200'
             }`}>
               <span>{i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `${i + 1}.`}</span>

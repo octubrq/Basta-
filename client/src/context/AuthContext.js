@@ -44,12 +44,6 @@ export function AuthProvider({ children }) {
     save(d.user, d.token); return d;
   }, []);
 
-  const adminRegister = useCallback(async (username, password) => {
-    const r = await fetch(`${API}/admin/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) });
-    const d = await r.json(); if (d.error) throw new Error(d.error);
-    save(d.user, d.token); return d;
-  }, []);
-
   const playerJoin = useCallback(async (name) => {
     const r = await fetch(`${API}/player/join`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
     const d = await r.json(); if (d.error) throw new Error(d.error);
@@ -68,7 +62,7 @@ export function AuthProvider({ children }) {
     localStorage.removeItem('basta_user');
   }, []);
 
-  return <Ctx.Provider value={{ user, token, loading, adminLogin, adminRegister, playerJoin, playerSolo, logout }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ user, token, loading, adminLogin, playerJoin, playerSolo, logout }}>{children}</Ctx.Provider>;
 }
 
 export function useAuth() { return useContext(Ctx); }

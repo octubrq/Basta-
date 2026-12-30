@@ -20,10 +20,16 @@ module.exports = {
     for (const id of ctx.playerIds()) rt.scores[id] = 0;
     const wordCount = Math.max(20, minutes * 8);
     rt.words = await generateScrambledWords(wordCount, cfg.scrambleDifficulty, cfg.avoidRepeats !== false);
+    if (!ctx.alive()) return;
     ctx.broadcast('round:play', { prueba: 'scramble', content: { minutes } });
     const first = this.nextWord(ctx);
     if (first) ctx.broadcast('scramble:word', first);
-    rt.mainTimer = ctx.setTimer(() => this.end(ctx), minutes * 60 * 1000);
+    ctx.setTimer(() => this.end(ctx), minutes * 60 * 1000, { main: true });
+  },
+
+  restore(ctx) {
+    const rt = ctx.m.runtime;
+    return { word: rt.scrambled ? { scrambled: rt.scrambled, wordNumber: rt.index, total: rt.words.length } : null };
   },
 
   nextWord(ctx) {

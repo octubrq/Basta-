@@ -2,10 +2,9 @@ const { CATEGORY_POOL } = require('./categories');
 
 // Estado global (sala única controlada por el admin). La lógica de la partida
 // vive en engine.js; aquí solo el estado de jugadores, la puerta y la config.
-let game = {
+const game = {
   active: false,        // puerta abierta para jugadores (multijugador)
-  players: new Map(),   // id -> { id, name, socketId, connected, totalScore, role, solo, profile }
-  adminId: null,
+  players: new Map(),   // id -> { id, name, connected, totalScore, role, solo, profile }
   config: {             // parámetros de las pruebas (ajustables por el admin)
     categoriesPerRound: 6,
     mode: 'classic',    // classic | combo (Basta)
@@ -22,83 +21,40 @@ let game = {
   categoryPool: { ...CATEGORY_POOL },
 };
 
-function getStandings() {
-  return [...game.players.values()]
-    .filter(p => p.connected)
-    .map(p => ({ id: p.id, name: p.name, totalScore: p.totalScore, connected: p.connected, profile: p.profile || 'normal' }))
-    .sort((a, b) => b.totalScore - a.totalScore);
-}
-
 function getState() {
   const m = game.match;
   return {
     active: game.active,
-    adminId: game.adminId,
     config: game.config,
-    soloPasswordSet: !!require('./database').getSetting('solo_password_hash'),
     pruebas: require('./pruebas').metaList(),
-    match: m ? {
-      mode: m.mode, state: m.state, roundIndex: m.roundIndex, totalRounds: m.config.rounds,
-      currentPrueba: m.currentPrueba, config: m.config, starterId: m.starterId, adminPaused: m.adminPaused,
-    } : null,
+    match: m ? { mode: m.mode, state: m.state, starterId: m.starterId } : null,
+    adminOnline: adminOnline(),
     players: [...game.players.values()].map(p => ({
       id: p.id, name: p.name, connected: p.connected,
       totalScore: p.totalScore, role: p.role, solo: !!p.solo, profile: p.profile || 'normal',
     })),
-    categoryPool: Object.entries(game.categoryPool).map(([n, d]) => ({ name: n, group: d.group, icon: d.icon })),
   };
 }
 
-// Admin abre la puerta
-function activate(adminUser) {
-  game.active = true;
-  game.adminId = adminUser.id;
-  if (!game.players.has(adminUser.id)) {
-    game.players.set(adminUser.id, {
-      id: adminUser.id, name: adminUser.name, socketId: null,
-      connected: true, totalScore: 0, role: 'admin', solo: false, profile: 'normal',
-    });
-  } else {
-    const p = game.players.get(adminUser.id);
-    p.connected = true; p.role = 'admin';
-  }
+function adminOnline() {
+  return [...game.players.values()].some(p => p.role === 'admin' && p.connected);
 }
 
-function deactivate() { game.active = false; }
-
+// Alta o vuelta de un jugador. Desconectarse nunca lo borra: conserva puntos y perfil.
 function addPlayer(user) {
-  const id = user.id;
-  if (!game.players.has(id)) {
-    game.players.set(id, {
-      id, name: user.name, socketId: null,
-      connected: true, totalScore: 0,
-      role: user.role || 'player', solo: !!user.solo, profile: 'normal',
-    });
-  } else {
-    const p = game.players.get(id);
-    p.connected = true; p.name = user.name;
-    if (user.solo) p.solo = true;
-  }
-  return { ok: true };
+  const p = game.players.get(user.id);
+  if (p) { p.connected = true; p.name = user.name; p.solo = !!user.solo; return p; }
+  const created = {
+    id: user.id, name: user.name, connected: true, totalScore: 0,
+    role: user.role || 'player', solo: !!user.solo, profile: 'normal',
+  };
+  game.players.set(user.id, created);
+  return created;
 }
 
-function removePlayer(id) {
+function setDisconnected(id) {
   const p = game.players.get(id);
   if (p) p.connected = false;
-  if (id === game.adminId) {
-    game.active = false;
-    return { adminLeft: true };
-  }
-  return { adminLeft: false };
 }
 
-function reconnectPlayer(id) {
-  const p = game.players.get(id);
-  if (p) { p.connected = true; return true; }
-  return false;
-}
-
-module.exports = {
-  game, getState, getStandings,
-  activate, deactivate, addPlayer, removePlayer, reconnectPlayer,
-};
+module.exports = { game, getState, adminOnline, addPlayer, setDisconnected };

@@ -9,23 +9,24 @@ function attach(io) { ioRef = io; }
 // ---------- helpers ----------
 const nameOf = (pid) => game.players.get(String(pid))?.name || '?';
 
-function connectedPlayers() {
-  return [...game.players.values()].filter(p => p.connected);
-}
-
-// Jugadores que participan en la partida actual. En solo, solo el que la inició
-// (aunque el admin esté conectado de fondo). En multi, todos los conectados.
-function matchPlayers() {
+// Quién JUEGA la partida (m.roster), esté conectado o no. Un móvil bloqueado no
+// saca a nadie del podio. En solo, únicamente quien la empezó.
+function participants() {
   const m = game.match;
-  if (m && m.mode === 'solo') {
-    const p = game.players.get(String(m.starterId));
-    return p && p.connected ? [p] : [];
-  }
-  return connectedPlayers();
+  return m ? m.roster.map(id => game.players.get(id)).filter(Boolean) : [];
+}
+// A quién se ESPERA: solo a los participantes conectados.
+const activePlayers = () => participants().filter(p => p.connected);
+const isParticipant = (pid) => !!game.match && game.match.roster.includes(String(pid));
+
+// Todo lo de la partida va solo a sus participantes (cada uno tiene su sala p:<id>).
+function emitMatch(ev, d) {
+  const rooms = (game.match?.roster || []).map(id => `p:${id}`);
+  if (rooms.length) ioRef.to(rooms).emit(ev, d);
 }
 
 function publicStandings() {
-  return matchPlayers()
+  return participants()
     .map(p => ({ id: p.id, name: p.name, totalScore: p.totalScore, connected: p.connected, profile: p.profile || 'normal' }))
     .sort((a, b) => b.totalScore - a.totalScore);
 }
@@ -34,11 +35,11 @@ function publicStandings() {
 function isPrivileged(p) { return !!p && (p.profile === 'nino' || p.profile === 'mayor'); }
 function handicapMult(p) { return isPrivileged(p) ? 1 + (game.config.handicapPercent || 0) / 100 : 1; }
 function boostedScore(pid, pts) { return Math.round((pts || 0) * handicapMult(game.players.get(String(pid)))); }
-function anyPrivileged() { return matchPlayers().some(isPrivileged); }
+function anyPrivileged() { return participants().some(isPrivileged); }
 
 // Marcador provisional durante el juego (totales confirmados + lo ganado en la ronda, con hándicap).
 function liveStandings(roundScores) {
-  return matchPlayers()
+  return participants()
     .map(p => ({ id: p.id, name: p.name, profile: p.profile || 'normal', totalScore: p.totalScore + boostedScore(p.id, roundScores[String(p.id)] || 0), connected: p.connected }))
     .sort((a, b) => b.totalScore - a.totalScore);
 }
@@ -52,60 +53,94 @@ function pruebaMeta(p) {
 }
 
 // ---------- timers (con pausa genérica) ----------
-function addTimer(fn, ms) {
-  const m = game.match;
-  const meta = { fn, remaining: null, deadline: Date.now() + ms, id: null, done: false };
-  meta.id = setTimeout(() => { meta.done = true; fn(); }, ms);
-  (m._timerMeta || (m._timerMeta = [])).push(meta);
-  return meta;
+// Un fallo dentro de una prueba no puede tumbar el servidor: se registra y, si la
+// ronda sigue siendo la misma, se pasa a la siguiente. La excepción son los mensajes
+// de los jugadores (skipOnThrow = false): un dato raro se ignora sin más.
+function guarded(m, round, fn, skipOnThrow = true) {
+  const onError = (e) => {
+    console.error(`❌ Error en ${m.currentPrueba}:`, e);
+    if (isLive(m, round)) {
+      emitMatch('error:message', 'Ha fallado la prueba. Pasamos a la siguiente');
+      skip();
+    }
+  };
+  try {
+    const r = fn();
+    if (r && typeof r.catch === 'function') return r.catch(onError);
+    return r;
+  } catch (e) {
+    if (skipOnThrow) onError(e); else console.error(`❌ Mensaje ignorado en ${m.currentPrueba}:`, e.message);
+  }
+}
+
+const isLive = (m, round) => game.match === m && m.roundIndex === round && m.state === 'playing';
+
+function arm(m, t, ms) {
+  t.deadline = Date.now() + ms;
+  t.id = setTimeout(() => { t.done = true; guarded(m, t.round, t.fn); }, ms);
+}
+// main: el reloj que ven los jugadores (se manda lo que queda al reconectar o pausar).
+function addTimer(m, fn, ms, { main = false } = {}) {
+  const t = { fn, round: m.roundIndex, remaining: null, deadline: 0, id: null, done: false };
+  if (m.adminPaused) t.remaining = ms; else arm(m, t, ms);
+  m.timers.push(t);
+  if (main) m.clock = t;
+  return t;
+}
+function timeLeft(t) {
+  if (!t || t.done) return null;
+  return t.id == null ? t.remaining : Math.max(0, t.deadline - Date.now());
 }
 function clearAllTimers() {
   const m = game.match; if (!m) return;
-  (m._timerMeta || []).forEach(t => { if (t.id) clearTimeout(t.id); });
-  m._timerMeta = [];
+  m.timers.forEach(t => clearTimeout(t.id));
+  m.timers = []; m.clock = null;
 }
-function pauseTimers() {
-  const m = game.match;
-  (m._timerMeta || []).forEach(t => {
-    if (t.done || t.id == null) return;
+function pauseTimers(m) {
+  for (const t of m.timers) {
+    if (t.done || t.id == null) continue;
     clearTimeout(t.id); t.remaining = Math.max(0, t.deadline - Date.now()); t.id = null;
-  });
+  }
 }
-function resumeTimers() {
-  const m = game.match;
-  (m._timerMeta || []).forEach(t => {
-    if (t.done || t.id != null) return;
-    const ms = t.remaining != null ? t.remaining : 0;
-    t.deadline = Date.now() + ms;
-    t.id = setTimeout(() => { t.done = true; t.fn(); }, ms);
-  });
+function resumeTimers(m) {
+  for (const t of m.timers) if (!t.done && t.id == null) arm(m, t, t.remaining || 0);
 }
 
-// Contexto que reciben las pruebas.
+// Contexto que reciben las pruebas. Queda atado a SU ronda: si mientras se espera
+// a la IA alguien salta o termina la partida, sus acciones ya no hacen nada.
+// Tras cada `await`, las pruebas comprueban ctx.alive().
 function ctx() {
   const m = game.match;
+  const round = m.roundIndex;
+  const alive = () => isLive(m, round);
+  const ifAlive = (fn) => (...a) => (alive() ? fn(...a) : undefined);
   return {
-    io: ioRef, game, m, solo: m.mode === 'solo',
-    broadcast: (ev, d) => {
+    game, m, solo: m.mode === 'solo', alive,
+    broadcast: ifAlive((ev, d) => {
       // Guardar el último paso/revelación para poder restaurarlos al reconectar.
       if (ev === 'step:show') { m.lastStep = d; m.lastReveal = null; }
       else if (ev === 'step:reveal') { m.lastReveal = d; }
-      ioRef.emit(ev, d);
-    },
-    emitTo: (pid, ev, d) => { const p = game.players.get(String(pid)); if (p?.socketId) ioRef.to(p.socketId).emit(ev, d); },
+      emitMatch(ev, ev === 'round:play' ? { ...d, adminPaused: m.adminPaused } : d);
+    }),
+    emitTo: ifAlive((pid, ev, d) => ioRef.to(`p:${pid}`).emit(ev, d)),
     nameOf,
-    playerIds: () => matchPlayers().map(p => String(p.id)),
-    setTimer: addTimer,
-    clearTimers: clearAllTimers,
-    finish: finishRound,
-    emitLiveStandings: (roundScores) => ioRef.emit('scoreboard:update', liveStandings(roundScores)),
+    playerIds: () => participants().map(p => String(p.id)),    // para puntuar y mostrar
+    activeIds: () => activePlayers().map(p => String(p.id)),   // para esperar respuestas
+    // ¿Han contestado ya todos los que están conectados?
+    allDone: (hasAnswered) => { const ids = activePlayers().map(p => String(p.id)); return ids.length > 0 && ids.every(hasAnswered); },
+    setTimer: ifAlive((fn, ms, opts) => addTimer(m, fn, ms, opts)),
+    clearTimers: ifAlive(clearAllTimers),
+    // Milisegundos que quedan del reloj visible (tiene en cuenta las pausas).
+    clockLeft: () => timeLeft(m.clock),
+    finish: ifAlive(finishRound),
+    emitLiveStandings: ifAlive((roundScores) => emitMatch('scoreboard:update', liveStandings(roundScores))),
     // Hándicap: privilegio por jugador y segundos extra en pruebas simultáneas
     isPrivileged: (pid) => isPrivileged(game.players.get(String(pid))),
     extraSeconds: () => (anyPrivileged() ? (game.config.handicapSeconds || 0) : 0),
     // Estadísticas para los premios tontos del final
     recordStat: (pid, key, amt = 1) => {
-      const s = m.stats[String(pid)] || (m.stats[String(pid)] = {});
-      s[key] = (s[key] || 0) + amt;
+      const st = m.stats[String(pid)] || (m.stats[String(pid)] = {});
+      st[key] = (st[key] || 0) + amt;
     },
   };
 }
@@ -128,25 +163,32 @@ function buildSequence(pruebas, rounds, order) {
 
 // ---------- ciclo de partida ----------
 function startMatch(cfg, mode, starterId) {
-  if (game.match && ['instructions', 'playing', 'reveal', 'standings'].includes(game.match.state)) {
-    return { error: 'Ya hay una partida en curso' };
-  }
-  const pruebas = (cfg.pruebas || []).filter(id => getPrueba(id));
+  const running = game.match && game.match.state !== 'finished' ? game.match : null;
+  // Una partida de grupo tiene prioridad sobre alguien que juega solo.
+  const replacesSolo = running && running.mode === 'solo' && mode === 'multi';
+  if (running && !replacesSolo) return { error: 'Ya hay una partida en curso' };
+
+  const pruebas = (Array.isArray(cfg.pruebas) ? cfg.pruebas : []).filter(id => getPrueba(id));
   if (!pruebas.length) return { error: 'Elige al menos una prueba' };
   const rounds = Math.min(20, Math.max(1, parseInt(cfg.rounds) || pruebas.length));
   const order = cfg.order === 'random' ? 'random' : 'sequential';
 
-  for (const p of game.players.values()) p.totalScore = 0;
+  if (replacesSolo) emitMatch('info:message', 'Empieza una partida de grupo');
+  resetMatch();
+
+  const roster = mode === 'solo' ? [String(starterId)]
+    : [...game.players.values()].filter(p => p.connected).map(p => String(p.id));
 
   game.match = {
-    active: true, mode, starterId,
+    mode, starterId, roster,
     config: { pruebas, rounds, order },
     sequence: buildSequence(pruebas, rounds, order),
     roundIndex: 0, state: 'idle',
     currentPrueba: null, content: null, runtime: {},
     usedLetters: [], pauses: {}, adminPaused: false,
     prevRanking: [], lastRoundResult: null, stats: {},
-    _timerMeta: [], instrInterval: null, instrRemaining: 0,
+    timers: [], clock: null, lastStep: null, lastReveal: null, finalResult: null,
+    instrInterval: null, instrRemaining: 0,
   };
   beginRound();
   return { ok: true };
@@ -154,72 +196,76 @@ function startMatch(cfg, mode, starterId) {
 
 function beginRound() {
   const m = game.match;
+  // Quien llegó a mitad de partida entra a partir de esta ronda.
+  if (m.mode === 'multi') {
+    for (const p of game.players.values()) if (p.connected && !m.roster.includes(String(p.id))) m.roster.push(String(p.id));
+  }
   m.currentPrueba = m.sequence[m.roundIndex];
   const prueba = getPrueba(m.currentPrueba);
   m.state = 'instructions';
   m.content = null; m.runtime = {}; m.pauses = {}; m.adminPaused = false;
-  m._timerMeta = [];
+  m.timers = []; m.clock = null; m.lastStep = null; m.lastReveal = null;
   m.instrRemaining = prueba.instructionsSeconds || 8;
 
-  ioRef.emit('round:instructions', {
+  emitMatch('round:instructions', {
     prueba: pruebaMeta(prueba),
     roundIndex: m.roundIndex, totalRounds: m.config.rounds,
     solo: m.mode === 'solo', standings: publicStandings(),
   });
   clearInterval(m.instrInterval);
   m.instrInterval = setInterval(instrTick, 1000);
-  ioRef.emit('round:instr_tick', { remaining: m.instrRemaining, pausedBy: [] });
+  emitMatch('round:instr_tick', { remaining: m.instrRemaining, pausedBy: [] });
 }
 
 function pausedByList() {
   const m = game.match;
-  return Object.keys(m.pauses).filter(id => m.pauses[id]).map(nameOf);
+  // La pausa de quien se desconecta no deja a los demás esperando.
+  return Object.keys(m.pauses).filter(id => m.pauses[id] && game.players.get(id)?.connected).map(nameOf);
 }
 
 function instrTick() {
   const m = game.match;
   if (!m || m.state !== 'instructions') return;
   const pausedBy = pausedByList();
-  if (pausedBy.length > 0) { ioRef.emit('round:instr_tick', { remaining: m.instrRemaining, pausedBy }); return; }
+  if (pausedBy.length > 0) { emitMatch('round:instr_tick', { remaining: m.instrRemaining, pausedBy }); return; }
   m.instrRemaining -= 1;
   if (m.instrRemaining <= 0) {
     clearInterval(m.instrInterval); m.instrInterval = null;
-    ioRef.emit('round:instr_tick', { remaining: 0, pausedBy: [] });
+    emitMatch('round:instr_tick', { remaining: 0, pausedBy: [] });
     beginPlay();
     return;
   }
-  ioRef.emit('round:instr_tick', { remaining: m.instrRemaining, pausedBy: [] });
+  emitMatch('round:instr_tick', { remaining: m.instrRemaining, pausedBy: [] });
 }
 
 // Pausa en la pantalla de instrucciones: la puede pulsar cualquier jugador.
 function togglePause(playerId) {
   const m = game.match;
-  if (!m || m.state !== 'instructions') return;
+  if (!m || m.state !== 'instructions' || !isParticipant(playerId)) return;
   const pid = String(playerId);
   m.pauses[pid] = !m.pauses[pid];
-  ioRef.emit('round:instr_tick', { remaining: m.instrRemaining, pausedBy: pausedByList() });
+  emitMatch('round:instr_tick', { remaining: m.instrRemaining, pausedBy: pausedByList() });
 }
 
-async function beginPlay() {
+function beginPlay() {
   const m = game.match;
   m.state = 'playing';
   const prueba = getPrueba(m.currentPrueba);
-  try { await prueba.startPlay(ctx()); }
-  catch (e) { console.error('❌ startPlay error:', e); }
+  guarded(m, m.roundIndex, () => prueba.startPlay(ctx()));
 }
 
-// Pausa durante el juego: solo el admin.
+// Pausa durante el juego: solo el admin (o cualquiera la quita si el admin no está).
 function toggleAdminPause() {
   const m = game.match;
   if (!m || m.state !== 'playing') return;
   m.adminPaused = !m.adminPaused;
-  if (m.adminPaused) pauseTimers(); else resumeTimers();
-  ioRef.emit(m.adminPaused ? 'round:paused' : 'round:resumed', {});
+  if (m.adminPaused) pauseTimers(m); else resumeTimers(m);
+  emitMatch(m.adminPaused ? 'round:paused' : 'round:resumed', { clockMs: timeLeft(m.clock) });
 }
 
 function finishRound(result) {
   const m = game.match;
-  if (!m || ['reveal', 'standings', 'finished'].includes(m.state)) return;
+  if (!m || m.state !== 'playing') return;
   clearAllTimers();
   // Aplicar hándicap (multiplicador niño/mayor) a lo ganado en la ronda.
   const roundScores = {};
@@ -228,8 +274,8 @@ function finishRound(result) {
     const p = game.players.get(String(pid));
     if (p) p.totalScore += pts;
   }
-  const podium = matchPlayers()
-    .map(p => ({ id: p.id, name: p.name, profile: p.profile || 'normal', roundScore: roundScores[String(p.id)] || 0 }))
+  const podium = participants()
+    .map(p => ({ id: p.id, name: p.name, profile: p.profile || 'normal', connected: p.connected, roundScore: roundScores[String(p.id)] || 0 }))
     .sort((a, b) => b.roundScore - a.roundScore)
     .slice(0, 3);
 
@@ -242,28 +288,29 @@ function finishRound(result) {
   m.prevRanking = ranked.map(p => String(p.id));
 
   m.state = 'reveal';
+  m.adminPaused = false;
   m.lastRoundResult = {
     prueba: m.currentPrueba, reveal: result.reveal, podium, standings,
     roundIndex: m.roundIndex, totalRounds: m.config.rounds,
     isLast: m.roundIndex >= m.config.rounds - 1,
     solo: m.mode === 'solo',
   };
-  ioRef.emit('round:result', m.lastRoundResult);
+  emitMatch('round:result', m.lastRoundResult);
 }
 
 function nextRound() {
   const m = game.match;
-  if (!m || !['reveal', 'standings'].includes(m.state)) return;
+  if (!m || m.state !== 'reveal') return;
   advance();
 }
 
 function skip() {
   const m = game.match;
-  if (!m) return;
+  if (!m || !['instructions', 'playing'].includes(m.state)) return;
   const prueba = getPrueba(m.currentPrueba);
   try { prueba && prueba.cleanup && prueba.cleanup(ctx()); } catch { /* noop */ }
   clearInterval(m.instrInterval); m.instrInterval = null;
-  ioRef.emit('round:skipped', {});
+  emitMatch('round:skipped', {});
   advance();
 }
 
@@ -280,7 +327,7 @@ function advance() {
 function computeAwards() {
   const m = game.match;
   const stats = m.stats || {};
-  const players = matchPlayers();
+  const players = participants();
   const awards = [];
   const given = new Set();
   const give = (pid, emoji, title) => {
@@ -322,7 +369,8 @@ function finishMatch() {
     payload.record = { score, previous: prev, best: Math.max(score, prev), isNew };
   }
 
-  ioRef.emit('match:finished', payload);
+  m.finalResult = payload;
+  emitMatch('match:finished', payload);
 }
 
 function resetMatch() {
@@ -339,16 +387,31 @@ function resetMatch() {
 
 function handleEvent(event, payload, playerId) {
   const m = game.match;
-  if (!m || m.state !== 'playing') return;
+  if (!m || m.state !== 'playing' || !isParticipant(playerId)) return;
   const prueba = getPrueba(m.currentPrueba);
-  if (prueba && prueba.onEvent) prueba.onEvent(ctx(), event, payload, playerId);
+  guarded(m, m.roundIndex, () => prueba.onEvent(ctx(), event, payload, String(playerId)), false);
+}
+
+// Alguien se ha ido o ha vuelto: puede que ya no falte nadie por contestar.
+function presenceChanged() {
+  const m = game.match;
+  if (!m) return;
+  if (m.state === 'instructions') {
+    emitMatch('round:instr_tick', { remaining: m.instrRemaining, pausedBy: pausedByList() });
+  } else if (m.state === 'playing') {
+    const prueba = getPrueba(m.currentPrueba);
+    if (prueba.checkDone) guarded(m, m.roundIndex, () => prueba.checkDone(ctx()));
+  }
 }
 
 // Datos para restaurar la pantalla exacta al reconectar.
-function reconnectData() {
+function reconnectData(playerId) {
   const m = game.match;
-  if (!m) return { match: null };
-  const base = { match: matchPublic(), standings: publicStandings(), lastResult: m.lastRoundResult };
+  if (!m || !isParticipant(playerId)) return { match: null };
+  const base = {
+    match: { mode: m.mode, state: m.state, roundIndex: m.roundIndex, totalRounds: m.config.rounds, currentPrueba: m.currentPrueba },
+    standings: publicStandings(),
+  };
   if (m.state === 'instructions') {
     base.instr = {
       prueba: pruebaMeta(getPrueba(m.currentPrueba)),
@@ -356,35 +419,21 @@ function reconnectData() {
       remaining: m.instrRemaining, pausedBy: pausedByList(), solo: m.mode === 'solo',
     };
   } else if (m.state === 'playing') {
-    if (m.currentPrueba === 'basta') base.play = { prueba: 'basta', content: m.content };
-    else if (m.currentPrueba === 'scramble') base.play = {
-      prueba: 'scramble', content: { minutes: game.config.scrambleMinutes },
-      word: m.runtime?.scrambled ? { scrambled: m.runtime.scrambled, wordNumber: m.runtime.index, total: m.runtime.words?.length } : null,
-    };
-    else base.play = { prueba: m.currentPrueba }; // pruebas de canal genérico (masomenos, pistas, vf, ordena...)
-    // Paso/revelación actuales del canal genérico (si los hay)
-    base.step = m.lastStep || null;
-    base.stepReveal = m.lastReveal || null;
+    const prueba = getPrueba(m.currentPrueba);
+    base.play = { prueba: m.currentPrueba, content: m.content, ...(prueba.restore?.(ctx(), String(playerId)) || {}) };
+    base.step = m.lastStep;
+    base.stepReveal = m.lastReveal;
+    base.clockMs = timeLeft(m.clock);
     base.adminPaused = m.adminPaused;
-  } else if (['reveal', 'standings'].includes(m.state)) {
+  } else if (m.state === 'reveal') {
     base.result = m.lastRoundResult;
   } else if (m.state === 'finished') {
-    base.finished = { standings: publicStandings(), solo: m.mode === 'solo' };
+    base.finished = m.finalResult;
   }
   return base;
 }
 
-function matchPublic() {
-  const m = game.match;
-  if (!m) return null;
-  return {
-    mode: m.mode, state: m.state, roundIndex: m.roundIndex, totalRounds: m.config.rounds,
-    currentPrueba: m.currentPrueba, config: m.config, starterId: m.starterId, adminPaused: m.adminPaused,
-  };
-}
-
 module.exports = {
-  attach, startMatch, beginRound, togglePause, toggleAdminPause,
-  nextRound, skip, resetMatch, finishMatch, handleEvent,
-  reconnectData, matchPublic, publicStandings,
+  attach, startMatch, togglePause, toggleAdminPause, nextRound, skip, resetMatch,
+  handleEvent, presenceChanged, reconnectData, isParticipant,
 };

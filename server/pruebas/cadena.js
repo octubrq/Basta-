@@ -36,8 +36,11 @@ module.exports = {
   soloHowToScore: 'Aguanta todo lo que puedas: 3 puntos por cada acierto seguido (+5 de combo con 3 letras).',
 
   async startPlay(ctx) {
-    const players = ctx.playerIds();
     const category = await this.pickCategory(ctx.game.config.avoidRepeats !== false);
+    if (!ctx.alive()) return;
+    // Solo reciben turno los que están conectados al empezar.
+    const active = ctx.activeIds();
+    const players = active.length ? active : ctx.playerIds();
     db.pushUsed('cadena', [category]);
     const rt = ctx.m.runtime = {
       category, said: [], saidNorm: new Set(),
@@ -72,7 +75,7 @@ module.exports = {
     const pid = rt.aliveOrder[rt.currentIdx];
     this.emitState(ctx, pid);
     ctx.clearTimers();
-    ctx.setTimer(() => { if (rt.turnSeq === seq && !rt.busy) this.fail(ctx, pid, 'tiempo'); }, TURN_SECONDS * 1000);
+    ctx.setTimer(() => { if (rt.turnSeq === seq && !rt.busy) this.fail(ctx, pid, 'tiempo'); }, TURN_SECONDS * 1000, { main: true });
   },
 
   emitState(ctx, currentPid) {
@@ -93,7 +96,7 @@ module.exports = {
 
   async onEvent(ctx, event, payload, playerId) {
     const rt = ctx.m.runtime;
-    if (!rt || event !== 'step:answer' || rt.busy) return;
+    if (!rt?.aliveOrder || event !== 'step:answer' || rt.busy) return;
     const pid = String(playerId);
     const currentPid = String(rt.aliveOrder[rt.currentIdx]);
     if (pid !== currentPid) return; // no es su turno
@@ -112,7 +115,7 @@ module.exports = {
     }
 
     const valid = await isValidMember(rt.category, word);
-    if (String(rt.aliveOrder[rt.currentIdx]) !== currentPid) return; // cambió el estado mientras validábamos
+    if (!ctx.alive() || String(rt.aliveOrder[rt.currentIdx]) !== currentPid) return; // cambió el estado mientras validábamos
     if (!valid) return this.fail(ctx, pid, 'no vale', word);
 
     // Combo: si además coincide con las 3 últimas letras de la anterior → +5

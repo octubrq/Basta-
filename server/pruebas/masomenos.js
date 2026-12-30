@@ -36,6 +36,7 @@ module.exports = {
       `Genera ${N_QUESTIONS} preguntas de cultura general para un juego familiar en español, cada una con una respuesta que sea un NÚMERO objetivo y verificable (distancias, pesos, alturas, cantidades, años...). Variadas y curiosas, ni demasiado fáciles ni imposibles. La respuesta debe ser un número entero razonable, SIN separadores de miles.${avoid} Devuelve SOLO un array JSON: [{"q":"¿...?","answer":123,"unit":"km"}]`,
       800
     );
+    if (!ctx.alive()) return;
     let qs = extractJSON(text);
     if (!Array.isArray(qs)) qs = null;
     qs = (qs || []).filter(x => x && typeof x.answer === 'number' && isFinite(x.answer) && typeof x.q === 'string');
@@ -51,14 +52,14 @@ module.exports = {
     rt.qIndex++;
     if (rt.qIndex >= rt.questions.length) return this.finishRound(ctx);
     rt.answers = {};
-    rt.qStart = Date.now();
     const extra = ctx.extraSeconds();
     const q = rt.questions[rt.qIndex];
     ctx.broadcast('step:show', {
       prueba: 'masomenos',
       step: { index: rt.qIndex, total: rt.questions.length, q: q.q, unit: q.unit || '', seconds: QUESTION_SECONDS, extraSeconds: extra },
     });
-    ctx.setTimer(() => this.reveal(ctx), (QUESTION_SECONDS + extra) * 1000);
+    rt.extraMs = extra * 1000;
+    ctx.setTimer(() => this.reveal(ctx), (QUESTION_SECONDS + extra) * 1000, { main: true });
   },
 
   onEvent(ctx, event, payload, playerId) {
@@ -67,12 +68,19 @@ module.exports = {
     if (rt.qIndex < 0 || rt.qRevealed === rt.qIndex) return;
     // Los no privilegiados solo pueden responder dentro del tiempo base; los de
     // ventaja (niño/mayor) tienen sus segundos extra.
-    if (!ctx.isPrivileged(playerId) && rt.qStart && (Date.now() - rt.qStart) > QUESTION_SECONDS * 1000 + 800) return;
+    if (!ctx.isPrivileged(playerId) && ctx.clockLeft() < rt.extraMs - 800) return;
     const num = parseFloat(String(payload).replace(',', '.').replace(/[^0-9.\-]/g, ''));
     if (isNaN(num)) return;
     rt.answers[String(playerId)] = num;
-    if (ctx.playerIds().every(id => rt.answers[String(id)] !== undefined)) this.reveal(ctx);
+    this.checkDone(ctx);
   },
+
+  checkDone(ctx) {
+    const rt = ctx.m.runtime;
+    if (rt.qIndex >= 0 && rt.qRevealed !== rt.qIndex && ctx.allDone(id => rt.answers[id] !== undefined)) this.reveal(ctx);
+  },
+
+  restore(ctx, playerId) { return { mine: ctx.m.runtime.answers?.[playerId] ?? null }; },
 
   reveal(ctx) {
     const rt = ctx.m.runtime;
@@ -102,7 +110,7 @@ module.exports = {
     for (const [pid, p] of Object.entries(stepScores)) rt.roundScores[pid] = (rt.roundScores[pid] || 0) + p;
 
     const results = entries
-      .map(e => ({ name: e.name, value: e.value ?? null, diff: e.diff === Infinity ? null : e.diff, points: stepScores[e.id] || 0 }))
+      .map(e => ({ id: e.id, name: e.name, value: e.value ?? null, diff: e.diff === Infinity ? null : e.diff, points: stepScores[e.id] || 0 }))
       .sort((a, b) => (a.diff == null ? Infinity : a.diff) - (b.diff == null ? Infinity : b.diff));
 
     ctx.broadcast('step:reveal', { prueba: 'masomenos', reveal: { answer: q.answer, unit: q.unit || '', results } });

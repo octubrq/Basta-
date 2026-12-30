@@ -1,36 +1,35 @@
-# 🎮 ¡Basta! v2 — Juego Multijugador
+# 🎮 ¡Basta! — Juego multijugador
 
-## Instalación
+Cada jugador usa su propio móvil; no hay pantalla común.
+
+## Variables de entorno
+
+El servidor no arranca si falta alguna de las obligatorias.
+
+| Variable | Para qué |
+|---|---|
+| `ADMIN_USER`, `ADMIN_PASSWORD` | Acceso del admin (obligatorias) |
+| `SOLO_PASSWORD` | Contraseña para jugar solo (obligatoria) |
+| `JWT_SECRET` | Firma de las sesiones (obligatoria): `openssl rand -hex 32` |
+| `ANTHROPIC_API_KEY` | Validación y preguntas con IA |
+| `DB_PATH` | Ruta de la base de datos; en Railway, dentro del volumen (`/data/basta.db`) |
+
+En local, copia `server/.env.example` como `server/.env`.
+
+## Arrancar en local
 
 ```bash
-cd basta/server && npm install
-cd ../client && npm install
-```
-
-## Arrancar
-
-Terminal 1 (servidor):
-```bash
-cd basta/server && ANTHROPIC_API_KEY=tu_clave npm run dev
-```
-
-Terminal 2 (cliente):
-```bash
-cd basta/client && REACT_APP_API_URL=http://TU_IP:3001/api REACT_APP_SERVER_URL=http://TU_IP:3001 HOST=0.0.0.0 npm start
+npm install                  # instala servidor y cliente, y compila el cliente
+cd server && npm start       # http://localhost:3001
+npm test                     # pruebas (no gastan llamadas a la IA)
 ```
 
 ## Cómo funciona
 
-1. El **admin** entra con usuario+contraseña y **abre la puerta**
-2. Los jugadores entran solo con su **nombre**
-3. El admin elige juego: **¡Basta!** o **🔤 Letras Locas**
-4. Si alguien se desconecta, al volver se reconecta automáticamente
-5. Si el admin sale, todos salen
+1. El **admin** entra con usuario y contraseña y **abre la puerta**.
+2. Los jugadores entran solo con su **nombre**.
+3. Si alguien se desconecta, admin incluido, la partida sigue y al volver recupera su pantalla.
+4. Si el admin no está, cualquiera puede pasar de ronda. Si no vuelve en 4 horas, la sala se cierra.
+5. La partida termina con el botón **Salir** del admin.
 
-## Juegos
-
-### 🎯 ¡Basta!
-Categorías aleatorias, letra aleatoria, el primero que completa grita ¡Basta!
-
-### 🔤 Letras Locas
-Palabras con letras desordenadas. El primero que adivina gana 10 pts. Tiempo configurable.
+Desplegar reinicia el servidor: se corta la partida que haya en curso.

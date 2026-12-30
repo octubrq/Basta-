@@ -1,47 +1,36 @@
+require('./env'); // lo primero: comprueba que están las variables de entorno
 const path = require('path');
-// Carga server/.env en local (dev). En Railway no existe el archivo y usa las
-// variables de entorno reales, así que el try/catch lo ignora sin romper nada.
-try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
-
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const cors = require('cors');
 const auth = require('./auth');
+const db = require('./database');
 const G = require('./rooms');
 const engine = require('./engine');
 
 const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 3001;
+// Si el admin se va y no vuelve en este tiempo, se cierran la partida y la puerta.
+const ADMIN_AWAY_MS = Number(process.env.ADMIN_AWAY_MS) || 4 * 60 * 60 * 1000;
+
+process.on('unhandledRejection', (e) => console.error('❌ Promesa sin capturar:', e));
 
 app.use(cors()); app.use(express.json());
 app.use(express.static(path.join(__dirname, '../client/build')));
 
-app.post('/api/admin/register', (req, res) => {
-  const r = auth.adminRegister(req.body.username, req.body.password);
-  if (r.error) return res.status(400).json(r); res.json(r);
-});
-app.post('/api/admin/login', (req, res) => {
-  const r = auth.adminLogin(req.body.username, req.body.password);
-  if (r.error) return res.status(401).json(r); res.json(r);
-});
-app.post('/api/player/join', (req, res) => {
-  const r = auth.playerJoin(req.body.name);
-  if (r.error) return res.status(400).json(r); res.json(r);
-});
-app.post('/api/player/solo', (req, res) => {
-  const r = auth.playerSolo(req.body.name, req.body.password);
-  if (r.error) return res.status(401).json(r); res.json(r);
-});
-app.get('/api/status', (req, res) => {
-  res.json({ active: G.game.active, soloEnabled: auth.isSoloPasswordSet() });
-});
+const reply = (res, r, failCode) => (r.error ? res.status(failCode).json(r) : res.json(r));
+app.post('/api/admin/login', (req, res) => reply(res, auth.adminLogin(req.body.username, req.body.password), 401));
+app.post('/api/player/join', (req, res) => reply(res, auth.playerJoin(req.body.name), 400));
+app.post('/api/player/solo', (req, res) => reply(res, auth.playerSolo(req.body.name, req.body.password), 401));
+app.get('/api/status', (req, res) => res.json({ active: G.game.active }));
+app.all('/api/*', (req, res) => res.status(404).json({ error: 'No existe' }));
 app.get('*', (req, res) => { res.sendFile(path.join(__dirname, '../client/build/index.html')); });
 
-// pingTimeout alto: cuando un móvil bloquea la pantalla deja de responder a los
-// pings; con 120s el socket sobrevive al bloqueo y el jugador no cae de la partida.
-const io = new Server(server, { cors: { origin: '*' }, pingTimeout: 120000, pingInterval: 20000 });
+// Desconectarse ya no rompe nada, así que conviene enterarse pronto (unos 30 s)
+// para saber a quién no hay que esperar.
+const io = new Server(server, { cors: { origin: '*' }, pingTimeout: 20000, pingInterval: 10000 });
 engine.attach(io);
 
 io.use((socket, next) => {
@@ -55,46 +44,71 @@ io.use((socket, next) => {
 
 function emitState() { io.emit('game:state', G.getState()); }
 
+// ===== Presencia =====
+// Un jugador puede tener dos conexiones a la vez: la nueva y la que murió al
+// bloquear el móvil, que el servidor aún no ha dado por perdida. Está conectado
+// mientras le quede alguna.
+const hasSocket = (id) => (io.sockets.adapter.rooms.get(`p:${id}`)?.size || 0) > 0;
+
+// Mete en la sala a quien tenga permiso. Si la puerta está cerrada, se queda
+// esperando y entra solo cuando se abra.
+function admit(socket) {
+  const u = socket.user;
+  const known = G.game.players.has(u.id);
+  if (!known && !G.game.active && u.role !== 'admin' && !u.solo) return false;
+  G.addPlayer(u);
+  if (known) socket.emit('reconnected', { state: G.getState(), ...engine.reconnectData(u.id) });
+  else io.emit('player:joined', { name: u.name });
+  return true;
+}
+
+let awayTimer = null;
+function watchAdmin() {
+  if (G.adminOnline()) { clearTimeout(awayTimer); awayTimer = null; return; }
+  if (awayTimer) return;
+  awayTimer = setTimeout(() => {
+    awayTimer = null;
+    if (G.adminOnline()) return;
+    const m = G.game.match;
+    if (!G.game.active && m?.mode !== 'multi') return;
+    console.log('🌙 El admin no ha vuelto: se cierra la sala');
+    if (m?.mode === 'multi') engine.resetMatch();
+    G.game.active = false;
+    io.emit('session:closed', { message: 'La sala se ha cerrado porque el admin no ha vuelto' });
+    emitState();
+  }, ADMIN_AWAY_MS);
+}
+
 io.on('connection', (socket) => {
   const u = socket.user;
-  console.log(`🔌 ${u.name} (${u.id}, ${u.role}${u.solo ? '/solo' : ''}) connected`);
+  const isAdmin = u.role === 'admin';
+  socket.join(`p:${u.id}`);
+  console.log(`🔌 ${u.name} (${u.id}${u.solo ? '/solo' : ''}) conectado`);
 
-  // ===== Reconexión =====
-  if (G.game.players.has(u.id)) {
-    G.reconnectPlayer(u.id);
-    const p = G.game.players.get(u.id);
-    if (p) p.socketId = socket.id;
-    socket.emit('reconnected', { state: G.getState(), ...engine.reconnectData() });
-    emitState();
-    console.log(`🔄 ${u.name} reconnected`);
-  } else if (G.game.active || u.role === 'admin' || u.solo) {
-    G.addPlayer(u);
-    const p = G.game.players.get(u.id);
-    if (p) p.socketId = socket.id;
-    emitState();
-    io.emit('player:joined', { name: u.name });
-  } else {
-    socket.emit('error:message', 'El juego no está activo');
-    return;
-  }
+  // Ningún mensaje raro de un móvil puede tumbar el servidor.
+  const on = (event, fn) => socket.on(event, (...args) => {
+    try { fn(...args); } catch (e) { console.error(`❌ Error en ${event}:`, e); }
+  });
+  const onAdmin = (event, fn) => on(event, (...args) => { if (isAdmin) fn(...args); });
+
+  admit(socket);
+  engine.presenceChanged();
+  watchAdmin();
+  emitState();
+
+  // El móvil comprueba al desbloquearse si su conexión sigue viva.
+  on('alive', (ack) => { if (typeof ack === 'function') ack(); });
 
   // ===== Admin: puerta y config =====
-  socket.on('admin:activate', () => {
-    if (u.role !== 'admin') return;
-    G.activate(u);
-    const p = G.game.players.get(u.id); if (p) p.socketId = socket.id;
-    emitState();
-    console.log(`✅ Puerta abierta por ${u.name}`);
-  });
-
-  socket.on('admin:deactivate', () => {
-    if (u.role !== 'admin') return;
-    G.deactivate();
+  onAdmin('admin:activate', () => {
+    G.game.active = true;
+    for (const s of io.sockets.sockets.values()) if (!G.game.players.has(s.user.id)) admit(s);
     emitState();
   });
+  onAdmin('admin:deactivate', () => { G.game.active = false; emitState(); });
 
-  socket.on('admin:config', (cfg = {}) => {
-    if (u.role !== 'admin') return;
+  onAdmin('admin:config', (cfg) => {
+    if (!cfg) return;
     const c = G.game.config;
     if (cfg.categoriesPerRound) c.categoriesPerRound = Math.min(10, Math.max(4, cfg.categoriesPerRound));
     if (cfg.mode) c.mode = cfg.mode;
@@ -108,88 +122,65 @@ io.on('connection', (socket) => {
     if (cfg.avoidRepeats !== undefined) c.avoidRepeats = !!cfg.avoidRepeats;
     emitState();
   });
-
-  socket.on('admin:reset_used', () => {
-    if (u.role !== 'admin') return;
-    require('./database').clearAllUsed();
+  onAdmin('admin:reset_used', () => {
+    db.clearAllUsed();
     socket.emit('info:message', '🧹 Historial de preguntas borrado');
   });
-
-  socket.on('admin:set_profile', ({ playerId, profile } = {}) => {
-    if (u.role !== 'admin') return;
+  onAdmin('admin:set_profile', ({ playerId, profile }) => {
     if (!['nino', 'normal', 'mayor'].includes(profile)) return;
     const p = G.game.players.get(String(playerId));
     if (p) { p.profile = profile; emitState(); }
   });
 
-  socket.on('admin:set_solo_password', ({ password } = {}) => {
-    if (u.role !== 'admin') return;
-    const r = auth.setSoloPassword(password);
-    if (r.error) return socket.emit('error:message', r.error);
-    socket.emit('info:message', '🔑 Contraseña de solo guardada');
-    emitState();
-  });
-
   // ===== Partida =====
-  socket.on('match:start', (cfg = {}) => {
+  on('match:start', (cfg) => {
+    cfg = cfg || {};
     let mode;
-    if (u.role === 'admin') mode = cfg.solo ? 'solo' : 'multi';
+    if (isAdmin) mode = cfg.solo ? 'solo' : 'multi';
     else if (u.solo) mode = 'solo';
     else return socket.emit('error:message', 'No estás autorizado a iniciar partida');
-
     if (mode === 'multi' && !G.game.active) return socket.emit('error:message', 'Abre la puerta primero');
 
     const r = engine.startMatch(cfg, mode, u.id);
     if (r.error) return socket.emit('error:message', r.error);
-    console.log(`🎮 Partida ${mode} iniciada por ${u.name}: [${(cfg.pruebas || []).join(', ')}] x${cfg.rounds} (${cfg.order})`);
+    console.log(`🎮 Partida ${mode} iniciada por ${u.name}`);
     emitState();
   });
 
-  // Pausa en instrucciones: cualquier jugador
-  socket.on('match:pause_toggle', () => engine.togglePause(u.id));
-  // Pausa durante el juego: solo admin
-  socket.on('admin:pause_toggle', () => { if (u.role === 'admin') engine.toggleAdminPause(); });
+  const isSoloOwner = () => G.game.match?.mode === 'solo' && G.game.match.starterId === u.id;
+  // Si el admin no está, cualquiera que juegue puede hacer que la partida siga.
+  const canContinue = () => isAdmin || isSoloOwner()
+    || (G.game.match?.mode === 'multi' && !G.adminOnline() && engine.isParticipant(u.id));
 
-  socket.on('round:next', () => {
-    const m = G.game.match;
-    if (u.role === 'admin' || (m && m.mode === 'solo' && m.starterId === u.id)) engine.nextRound();
+  on('match:pause_toggle', () => engine.togglePause(u.id));
+  on('admin:pause_toggle', () => {
+    if (isAdmin || isSoloOwner() || (G.game.match?.adminPaused && canContinue())) engine.toggleAdminPause();
   });
-
-  socket.on('round:skip', () => {
-    const m = G.game.match;
-    if (u.role === 'admin' || (m && m.mode === 'solo' && m.starterId === u.id)) engine.skip();
-  });
-
-  socket.on('match:reset', () => {
-    const m = G.game.match;
-    if (u.role === 'admin' || (m && m.starterId === u.id)) { engine.resetMatch(); emitState(); }
-  });
+  on('round:next', () => { if (canContinue()) { engine.nextRound(); emitState(); } });
+  on('round:skip', () => { if (isAdmin || isSoloOwner()) engine.skip(); });
+  on('match:reset', () => { if (isAdmin || isSoloOwner()) { engine.resetMatch(); emitState(); } });
 
   // ===== Eventos de prueba (se enrutan a la prueba activa) =====
-  const forward = (event) => (payload) => engine.handleEvent(event, payload, u.id);
-  socket.on('player:answers', forward('player:answers'));
-  socket.on('player:basta', forward('player:basta'));
-  socket.on('scramble:answer', forward('scramble:answer'));
-  socket.on('step:answer', forward('step:answer')); // canal genérico (pruebas nuevas)
+  for (const event of ['player:answers', 'player:draft', 'player:basta', 'scramble:answer', 'step:answer']) {
+    on(event, (payload) => engine.handleEvent(event, payload, u.id));
+  }
 
-  // ===== Desconexión =====
+  // ===== Salida y desconexión =====
+  // Salir a propósito desde el lobby: deja de aparecer en la lista.
+  on('player:leave', () => {
+    if (!isAdmin && !engine.isParticipant(u.id)) G.game.players.delete(u.id);
+    socket.disconnect(true);
+  });
   socket.on('disconnect', () => {
-    console.log(`❌ ${u.name} disconnected`);
-    const { adminLeft } = G.removePlayer(u.id);
-    if (adminLeft) {
-      engine.resetMatch();
-      io.emit('admin:left', { message: 'El admin ha salido — juego cerrado' });
-    }
+    if (hasSocket(u.id)) return; // era una conexión vieja: ya ha vuelto con otra
+    console.log(`💤 ${u.name} desconectado`);
+    G.setDisconnected(u.id);
+    engine.presenceChanged();
+    watchAdmin();
     emitState();
   });
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`
-  ╔══════════════════════════════════════════╗
-  ║            ¡BASTA! Game Server v3        ║
-  ║   🎮 http://localhost:${PORT}
-  ║   🤖 AI: ${process.env.ANTHROPIC_API_KEY ? (process.env.CLAUDE_MODEL || 'claude-haiku-4-5') + ' ✅' : '❌ Set ANTHROPIC_API_KEY'}
-  ╚══════════════════════════════════════════╝
-  `);
+  console.log(`🎮 ¡Basta! en http://localhost:${PORT} · IA: ${process.env.ANTHROPIC_API_KEY ? '✅' : '❌ falta ANTHROPIC_API_KEY'}`);
 });

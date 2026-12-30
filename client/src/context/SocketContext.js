@@ -24,10 +24,13 @@ export function SocketProvider({ children }) {
     s.on('connect', () => setConnected(true));
     s.on('disconnect', () => setConnected(false));
 
-    // Al volver de bloquear el móvil / cambiar de app, forzar reconexión ya
-    // (sin esperar al backoff). Safari iOS congela el socket al bloquear pantalla.
+    // Al desbloquear el móvil, reconectar ya. Safari puede creer que sigue conectado
+    // con una conexión que murió mientras estaba bloqueado: se pregunta al servidor
+    // y, si no contesta en 2 s, se abre otra.
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && !s.connected) s.connect();
+      if (document.visibilityState !== 'visible') return;
+      if (!s.connected) { s.connect(); return; }
+      s.timeout(2000).emit('alive', (err) => { if (err && ref.current === s) { s.disconnect(); s.connect(); } });
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);

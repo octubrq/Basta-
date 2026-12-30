@@ -1,88 +1,61 @@
-const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
+const env = require('./env');
 const db = require('./database');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'basta-game-secret-2024';
+const ADMIN_ID = 'admin_1';
 
-function adminRegister(username, password) {
-  if (!username || !password) return { error: 'Usuario y contraseña obligatorios' };
-  const existing = db.prepare('SELECT id FROM admin WHERE username = ?').get(username);
-  if (existing) return { error: 'Admin ya existe' };
-  const hash = bcrypt.hashSync(password, 10);
-  const r = db.prepare('INSERT INTO admin (username, password_hash) VALUES (?, ?)').run(username, hash);
-  const id = `admin_${r.lastInsertRowid}`;
-  const token = jwt.sign({ id, name: username, role: 'admin' }, JWT_SECRET, { expiresIn: '30d' });
-  return { user: { id, name: username, role: 'admin' }, token };
-}
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
+const sameSecret = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
+// Huella de la contraseña dentro del token: si la cambias en Railway, las
+// sesiones que se abrieron con la antigua dejan de valer.
+const print = (secret) => crypto.createHmac('sha256', env.JWT_SECRET).update(secret).digest('hex').slice(0, 16);
+const sign = (data, expiresIn) => jwt.sign(data, env.JWT_SECRET, { expiresIn });
+
+const isText = (v) => typeof v === 'string';
 
 function adminLogin(username, password) {
-  if (!username || !password) return { error: 'Usuario y contraseña obligatorios' };
-  const row = db.prepare('SELECT * FROM admin WHERE username = ?').get(username);
-  if (!row || !bcrypt.compareSync(password, row.password_hash)) return { error: 'Credenciales incorrectas' };
-  const id = `admin_${row.id}`;
-  const token = jwt.sign({ id, name: row.username, role: 'admin' }, JWT_SECRET, { expiresIn: '30d' });
-  return { user: { id, name: row.username, role: 'admin' }, token };
+  if (!isText(username) || !isText(password) || !username || !password) return { error: 'Usuario y contraseña obligatorios' };
+  const okUser = username.trim().toLowerCase() === env.ADMIN_USER.toLowerCase();
+  if (!sameSecret(password, env.ADMIN_PASSWORD) || !okUser) return { error: 'Credenciales incorrectas' };
+  const user = { id: ADMIN_ID, name: env.ADMIN_USER, role: 'admin' };
+  return { user, token: sign({ ...user, pw: print(env.ADMIN_PASSWORD) }, '30d') };
 }
 
 function getOrCreatePlayer(name) {
-  let row = db.prepare('SELECT * FROM players WHERE name = ?').get(name);
-  if (!row) {
-    const r = db.prepare('INSERT INTO players (name) VALUES (?)').run(name);
-    row = { id: r.lastInsertRowid, name, total_points: 0, games_played: 0 };
-  }
-  return row;
+  const row = db.prepare('SELECT id, name, total_points FROM players WHERE name = ?').get(name);
+  if (row) return row;
+  const r = db.prepare('INSERT INTO players (name) VALUES (?)').run(name);
+  return { id: r.lastInsertRowid, name, total_points: 0 };
 }
 
-function playerJoin(name) {
-  if (!name || name.trim().length < 2) return { error: 'Nombre mínimo 2 caracteres' };
-  name = name.trim();
-  const row = getOrCreatePlayer(name);
-  const id = `player_${row.id}`;
-  const token = jwt.sign({ id, name: row.name, role: 'player' }, JWT_SECRET, { expiresIn: '7d' });
-  return { user: { id, name: row.name, role: 'player', total_points: row.total_points }, token };
+function enter(name, extra = {}, claims = {}) {
+  if (!isText(name) || name.trim().length < 2) return { error: 'Nombre mínimo 2 caracteres' };
+  const row = getOrCreatePlayer(name.trim().slice(0, 20));
+  const user = { id: `player_${row.id}`, name: row.name, role: 'player', ...extra };
+  return { user: { ...user, total_points: row.total_points }, token: sign({ ...user, ...claims }, '7d') };
 }
 
-// ===== Modo solo (protegido por contraseña que el admin configura) =====
-function isSoloPasswordSet() {
-  return !!db.getSetting('solo_password_hash');
-}
-
-function setSoloPassword(password) {
-  if (!password || password.length < 3) return { error: 'Contraseña mínimo 3 caracteres' };
-  db.setSetting('solo_password_hash', bcrypt.hashSync(password, 10));
-  return { ok: true };
-}
+const playerJoin = (name) => enter(name);
 
 function playerSolo(name, password) {
-  if (!name || name.trim().length < 2) return { error: 'Nombre mínimo 2 caracteres' };
-  const hash = db.getSetting('solo_password_hash');
-  if (!hash) return { error: 'El modo solo no está habilitado todavía' };
-  if (!password || !bcrypt.compareSync(password, hash)) return { error: 'Contraseña de solo incorrecta' };
-  name = name.trim();
-  const row = getOrCreatePlayer(name);
-  const id = `player_${row.id}`;
-  const token = jwt.sign({ id, name: row.name, role: 'player', solo: true }, JWT_SECRET, { expiresIn: '7d' });
-  return { user: { id, name: row.name, role: 'player', solo: true, total_points: row.total_points }, token };
+  if (!isText(password) || !sameSecret(password, env.SOLO_PASSWORD)) return { error: 'Contraseña de solo incorrecta' };
+  return enter(name, { solo: true }, { pw: print(env.SOLO_PASSWORD) });
 }
 
 function verifyToken(token) {
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    if (decoded.role === 'admin') {
-      const dbId = parseInt(decoded.id.replace('admin_', ''));
-      const row = db.prepare('SELECT id, username FROM admin WHERE id = ?').get(dbId);
-      if (!row) return null;
-      return { id: `admin_${row.id}`, name: row.username, role: 'admin' };
-    } else {
-      const dbId = parseInt(decoded.id.replace('player_', ''));
-      const row = db.prepare('SELECT id, name FROM players WHERE id = ?').get(dbId);
-      if (!row) return null;
-      return { id: `player_${row.id}`, name: row.name, role: 'player', solo: !!decoded.solo };
+    const d = jwt.verify(token, env.JWT_SECRET);
+    if (d.role === 'admin') {
+      if (d.id !== ADMIN_ID || d.name !== env.ADMIN_USER || d.pw !== print(env.ADMIN_PASSWORD)) return null;
+      return { id: ADMIN_ID, name: env.ADMIN_USER, role: 'admin' };
     }
+    if (d.solo && d.pw !== print(env.SOLO_PASSWORD)) return null;
+    const row = db.prepare('SELECT id, name FROM players WHERE id = ?').get(parseInt(String(d.id).replace('player_', ''), 10));
+    // El número no basta: si la BD se recrea, el jugador 3 puede ser otra persona.
+    if (!row || row.name !== d.name) return null;
+    return { id: `player_${row.id}`, name: row.name, role: 'player', solo: !!d.solo };
   } catch { return null; }
 }
 
-module.exports = {
-  adminRegister, adminLogin, playerJoin, verifyToken,
-  isSoloPasswordSet, setSoloPassword, playerSolo,
-};
+module.exports = { adminLogin, playerJoin, playerSolo, verifyToken };

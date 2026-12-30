@@ -33,6 +33,7 @@ module.exports = {
       `Genera ${N} afirmaciones curiosas de cultura general en español para un juego de Verdadero o Falso familiar. Mezcla verdaderas y falsas; que no sean ni obvias ni imposibles. Añade una explicación breve (una sola frase).${avoid} Devuelve SOLO un array JSON: [{"statement":"...","answer":true,"explanation":"..."}]`,
       1200
     );
+    if (!ctx.alive()) return;
     let items = extractJSON(text);
     if (!Array.isArray(items)) items = null;
     items = (items || []).filter(x => x && typeof x.statement === 'string' && typeof x.answer === 'boolean');
@@ -48,24 +49,31 @@ module.exports = {
     rt.idx++;
     if (rt.idx >= rt.items.length) return this.finishRound(ctx);
     rt.votes = {}; rt.order = []; rt.revealed = false;
-    rt.qStart = Date.now();
     const extra = ctx.extraSeconds();
     const it = rt.items[rt.idx];
     ctx.broadcast('step:show', { prueba: 'vf', step: { index: rt.idx, total: rt.items.length, statement: it.statement, seconds: VOTE_SECONDS, extraSeconds: extra } });
-    ctx.setTimer(() => this.reveal(ctx), (VOTE_SECONDS + extra) * 1000);
+    rt.extraMs = extra * 1000;
+    ctx.setTimer(() => this.reveal(ctx), (VOTE_SECONDS + extra) * 1000, { main: true });
   },
 
   onEvent(ctx, event, payload, playerId) {
     const rt = ctx.m.runtime;
-    if (!rt || event !== 'step:answer' || rt.revealed) return;
+    if (!rt || event !== 'step:answer' || rt.revealed || rt.idx < 0) return;
     const pid = String(playerId);
     if (rt.votes[pid] !== undefined) return; // ya votó
     // No privilegiados solo dentro del tiempo base; niño/mayor tienen extra
-    if (!ctx.isPrivileged(pid) && rt.qStart && (Date.now() - rt.qStart) > VOTE_SECONDS * 1000 + 800) return;
+    if (!ctx.isPrivileged(pid) && ctx.clockLeft() < rt.extraMs - 800) return;
     rt.votes[pid] = (payload === true || payload === 'V' || payload === 'v' || payload === 'true');
     rt.order.push(pid);
-    if (ctx.playerIds().every(id => rt.votes[String(id)] !== undefined)) this.reveal(ctx);
+    this.checkDone(ctx);
   },
+
+  checkDone(ctx) {
+    const rt = ctx.m.runtime;
+    if (rt.idx >= 0 && !rt.revealed && ctx.allDone(id => rt.votes[id] !== undefined)) this.reveal(ctx);
+  },
+
+  restore(ctx, playerId) { return { mine: ctx.m.runtime.votes?.[playerId] ?? null }; },
 
   reveal(ctx) {
     const rt = ctx.m.runtime;
